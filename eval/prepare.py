@@ -44,6 +44,40 @@ def active_rms(x: np.ndarray, sr: int = SR, win_ms: float = 20.0, range_db: floa
     return float(np.sqrt(np.mean(e[keep])) + 1e-12)
 
 
+def a_weight(x: np.ndarray, sr: int = SR) -> np.ndarray:
+    """IEC 61672 A-weighting (bilinear transform of the analogue prototype)."""
+    from scipy.signal import bilinear_zpk, sosfilt, zpk2sos
+
+    f1, f2, f3, f4 = 20.598997, 107.65265, 737.86223, 12194.217
+    z = [0.0] * 4
+    p = [-2 * np.pi * f1] * 2 + [-2 * np.pi * f4] * 2 + [-2 * np.pi * f2, -2 * np.pi * f3]
+    k = (2 * np.pi * f4) ** 2
+    zd, pd, kd = bilinear_zpk(z, p, k, sr)
+    sos = zpk2sos(zd, pd, kd)
+    # normalise to 0 dB at 1 kHz
+    w = 2 * np.pi * 1000 / sr
+    h = np.prod([np.polyval(r[:3], np.exp(1j * w)) / np.polyval(r[3:], np.exp(1j * w)) for r in sos])
+    return (sosfilt(sos, x) / abs(h)).astype(np.float32)
+
+
+def libri_clips(root: Path, per_speaker: int, seed: int, min_s: float, max_s: float):
+    """Pick `per_speaker` utterances (min_s..max_s) from each LibriSpeech test-clean speaker."""
+    rng = random.Random(seed)
+    out = []
+    for spk in sorted(p.name for p in root.iterdir() if p.is_dir()):
+        utts = []
+        for tr in sorted((root / spk).glob("*/*.trans.txt")):
+            for line in tr.read_text().splitlines():
+                uid, text = line.split(" ", 1)
+                f = tr.parent / f"{uid}.flac"
+                dur = sf.info(f).duration
+                if min_s <= dur <= max_s:
+                    utts.append((uid, spk, text, f))
+        rng.shuffle(utts)
+        out += utts[:per_speaker]
+    return out
+
+
 def load_tcar(path: Path) -> np.ndarray:
     """Load DEMAND TCAR (zip of channel wavs, or a single wav) as mono 48 kHz."""
     if path.suffix == ".zip":
@@ -67,44 +101,76 @@ def noise_excerpt(noise: np.ndarray, n: int, offset: int) -> np.ndarray:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--vb", type=Path, required=True, help="VoiceBank+DEMAND dir (clean_testset_wav, testset_txt)")
+    ap.add_argument("--vb", type=Path, help="VoiceBank+DEMAND dir (clean_testset_wav, testset_txt)")
+    ap.add_argument("--libri", type=Path, help="LibriSpeech test-clean dir (overrides --vb); 16 kHz audio is "
+                                               "zero-phase upsampled to 48 kHz (band-limited to 8 kHz)")
+    ap.add_argument("--per-speaker", type=int, default=4, help="utterances per speaker (LibriSpeech)")
+    ap.add_argument("--max-sec", type=float, default=8.0)
+    ap.add_argument("--noise-hpf", type=float, default=100.0,
+                    help="Hz; high-pass applied to the noise before mixing (mic/electronics roll-off; 0 = off)")
     ap.add_argument("--tcar", type=Path, required=True)
     ap.add_argument("--out", type=Path, default=Path("data/bench"))
     ap.add_argument("--n-clips", type=int, default=100)
     ap.add_argument("--snrs", type=int, nargs="+", default=[15, 5, 0])
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--snr-mode", choices=["aw", "broadband"], default="aw",
+                    help="aw: A-weighted active-speech vs A-weighted noise (default); broadband: plain RMS "
+                         "(meaningless for low-frequency car noise; kept for comparison)")
     ap.add_argument("--min-sec", type=float, default=1.5)
     args = ap.parse_args()
 
-    clean_dir = args.vb / "clean_testset_wav"
-    txt_dir = args.vb / "testset_txt"
-    ids = sorted(p.stem for p in clean_dir.glob("*.wav") if (txt_dir / f"{p.stem}.txt").exists())
-    random.Random(args.seed).shuffle(ids)
+    def vb_iter():
+        clean_dir, txt_dir = args.vb / "clean_testset_wav", args.vb / "testset_txt"
+        ids = sorted(p.stem for p in clean_dir.glob("*.wav") if (txt_dir / f"{p.stem}.txt").exists())
+        random.Random(args.seed).shuffle(ids)
+        for cid in ids:
+            x, fs = sf.read(clean_dir / f"{cid}.wav", dtype="float32")
+            assert fs == SR and x.ndim == 1, f"{cid}: expected mono 48 kHz"
+            yield cid, cid.split("_")[0], (txt_dir / f"{cid}.txt").read_text().strip(), x
+
+    def libri_iter():
+        from scipy.signal import resample_poly
+        for uid, spk, text, f in libri_clips(args.libri, args.per_speaker, args.seed, args.min_sec, args.max_sec):
+            x, fs = sf.read(f, dtype="float32")
+            assert fs == 16_000
+            yield uid, spk, text, resample_poly(x, 3, 1).astype(np.float32)   # zero-phase 16k -> 48k
+
+    if not (args.vb or args.libri):
+        raise SystemExit("give --vb or --libri")
+    clip_iter = libri_iter() if args.libri else vb_iter()
+
+    def sp_level(x):
+        return active_rms(a_weight(x) if args.snr_mode == "aw" else x)
+
+    def nz_level(x):
+        return float(np.sqrt(np.mean((a_weight(x) if args.snr_mode == "aw" else x) ** 2)) + 1e-12)
 
     noise = load_tcar(args.tcar)
+    if args.noise_hpf > 0:
+        from scipy.signal import butter, sosfilt
+        noise = sosfilt(butter(4, args.noise_hpf, "hp", fs=SR, output="sos"), noise).astype(np.float32)
     print(f"TCAR: {len(noise) / SR:.1f} s, rms {np.sqrt(np.mean(noise**2)):.4f}")
     rng = np.random.default_rng(args.seed)
 
     for sub in ("clean", "reel", *[f"noisy/snr{s}" for s in args.snrs]):
         (args.out / sub).mkdir(parents=True, exist_ok=True)
 
-    manifest = {"seed": args.seed, "snrs": args.snrs, "noise": "DEMAND TCAR ch01 48k", "clips": [], "reel": {}}
+    manifest = {"seed": args.seed, "snrs": args.snrs, "noise": "DEMAND TCAR ch01 48k", "snr_mode": args.snr_mode,
+                "noise_hpf_hz": args.noise_hpf,
+                "corpus": "librispeech-test-clean" if args.libri else "voicebank-test", "clips": [], "reel": {}}
     speech_levels = []
-    for cid in ids:
+    for cid, speaker, ref, x in clip_iter:
         if len(manifest["clips"]) >= args.n_clips:
             break
-        x, fs = sf.read(clean_dir / f"{cid}.wav", dtype="float32")
-        assert fs == SR and x.ndim == 1, f"{cid}: expected mono 48 kHz"
         if len(x) < args.min_sec * SR:
             continue
-        ref = (txt_dir / f"{cid}.txt").read_text().strip()
-        s_rms = active_rms(x)
+        s_rms = sp_level(x)
         speech_levels.append(s_rms)
         offset = int(rng.integers(0, len(noise)))
         nz = noise_excerpt(noise, len(x), offset)
-        n_rms = float(np.sqrt(np.mean(nz**2)) + 1e-12)
+        n_rms = nz_level(nz)
 
-        entry = {"id": cid, "ref": ref, "offset": offset, "speech_rms": s_rms, "mixes": {}}
+        entry = {"id": cid, "speaker": speaker, "ref": ref, "offset": offset, "speech_rms": s_rms, "mixes": {}}
         peaks = []
         mixes = {}
         for snr in args.snrs:
@@ -121,10 +187,12 @@ def main() -> None:
 
     # Noise-only reel: whole TCAR at the mean noise gain used for speech clips.
     ref_speech = float(np.mean(speech_levels))
-    n_rms = float(np.sqrt(np.mean(noise**2)) + 1e-12)
+    med_scale = float(np.median([c['scale'] for c in manifest['clips']]))
+    n_rms = nz_level(noise)
     for snr in args.snrs:
         g = ref_speech / (n_rms * 10 ** (snr / 20))
         reel = noise * g
+        reel *= med_scale                       # same level scaling as the speech clips
         reel *= min(1.0, PEAK / float(np.max(np.abs(reel))))
         sf.write(args.out / "reel" / f"snr{snr}.wav", reel, SR, subtype="PCM_24")
         manifest["reel"][str(snr)] = {"noise_gain": g, "duration_s": len(reel) / SR}

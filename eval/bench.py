@@ -185,19 +185,25 @@ def cmd_report(a: argparse.Namespace) -> None:
     snrs = [str(s) for s in man["snrs"]]
     configs = [c for c in CONFIGS if any((a.results / s / c).is_dir() for s in snrs)]
     lines, summary = [], {}
+    spk = {c["id"]: c.get("speaker", c["id"].split("_")[0]) for c in man["clips"]}
+    n_primary = 6                                   # {wiener-1.0, rnnoise} x 3 SNRs, fixed in advance
+    d_level = 1 - 0.05 / n_primary                  # Bonferroni-adjusted CI for the paired deltas
 
     clean = load_cond(a.results, "clean", "bypass")
     if clean:
         e, w = np.array([r["errs"] for r in clean]), np.array([r["words"] for r in clean])
-        wer, lo, hi = M.bootstrap_wer(e, w)
+        g = np.array([spk[r["id"]] for r in clean])
+        wer, lo, hi = M.bootstrap_wer(e, w, groups=g)
         lines.append(f"Clean speech, no noise (ASR ceiling): WER {100*wer:.1f}% [{100*lo:.1f}, {100*hi:.1f}], "
-                     f"{len(clean)} clips, {int(w.sum())} words\n")
+                     f"{len(clean)} clips, {len(set(g))} speakers, {int(w.sum())} words. "
+                     f"CIs: speaker-cluster bootstrap, 95%; paired deltas {100*d_level:.1f}% "
+                     f"(Bonferroni over {n_primary} primary comparisons: wiener-1.0 and rnnoise vs bypass at each SNR).\n")
 
     for snr in snrs:
         base = {r["id"]: r for r in load_cond(a.results, snr, "bypass")}
         reel = json.loads((a.results / f"reel_snr{snr}.json").read_text()) if (a.results / f"reel_snr{snr}.json").exists() else {}
         lines += [f"### TCAR @ {snr} dB SNR\n",
-                  "| front-end | WER % [95% CI] | ΔWER vs bypass (paired) | false onsets/min | VAD recall | SIG | BAK | OVRL | PESQ | STOI |",
+                  "| front-end | WER % [95% CI] | ΔWER vs bypass (paired, adj. CI) | false onsets/min | VAD recall | SIG | BAK | OVRL | PESQ | STOI |",
                   "|---|---|---|---|---|---|---|---|---|---|"]
         for config in configs:
             rs = load_cond(a.results, snr, config)
@@ -205,11 +211,12 @@ def cmd_report(a: argparse.Namespace) -> None:
                 continue
             ids = [r["id"] for r in rs if r["id"] in base]
             e = np.array([r["errs"] for r in rs]); w = np.array([r["words"] for r in rs])
-            wer, lo, hi = M.bootstrap_wer(e, w)
+            g = np.array([spk[r["id"]] for r in rs])
+            wer, lo, hi = M.bootstrap_wer(e, w, groups=g)
             d = ""
             if config != "bypass" and len(ids) == len(rs):
                 eb = np.array([base[r["id"]]["errs"] for r in rs])
-                dd, dlo, dhi = M.paired_bootstrap_delta(e, eb, w)
+                dd, dlo, dhi = M.paired_bootstrap_delta(e, eb, w, groups=g, level=d_level)
                 d = f"{100*dd:+.1f} [{100*dlo:+.1f}, {100*dhi:+.1f}]"
             rec = [r["vad_recall"] for r in rs if r["vad_recall"] is not None]
             m = lambda k: np.nanmean([r[k] for r in rs])

@@ -61,18 +61,30 @@ def corpus_wer(errs: np.ndarray, words: np.ndarray) -> float:
     return float(errs.sum() / max(words.sum(), 1))
 
 
+def _cluster_sums(errs: np.ndarray, words: np.ndarray, groups: np.ndarray | None):
+    """Per-group error and word sums (groups=None: each clip is its own group)."""
+    if groups is None:
+        return errs.astype(float), words.astype(float)
+    _, inv = np.unique(groups, return_inverse=True)
+    return np.bincount(inv, errs).astype(float), np.bincount(inv, words).astype(float)
+
+
 def bootstrap_wer(
     errs: np.ndarray,
     words: np.ndarray,
-    n_boot: int = 2000,
+    n_boot: int = 4000,
     seed: int = 0,
+    groups: np.ndarray | None = None,
+    level: float = 0.95,
 ) -> tuple[float, float, float]:
-    """Corpus WER with a 95 % percentile CI from resampling clips."""
+    """Corpus WER with a percentile CI. With `groups` (e.g. speaker ids) the bootstrap
+    resamples whole groups, so clips from one speaker are not treated as independent."""
+    ge, gw = _cluster_sums(errs, words, groups)
     rng = np.random.default_rng(seed)
-    n = len(errs)
-    idx = rng.integers(0, n, size=(n_boot, n))
-    boots = errs[idx].sum(1) / np.maximum(words[idx].sum(1), 1)
-    lo, hi = np.percentile(boots, [2.5, 97.5])
+    idx = rng.integers(0, len(ge), size=(n_boot, len(ge)))
+    boots = ge[idx].sum(1) / np.maximum(gw[idx].sum(1), 1)
+    a = 100 * (1 - level) / 2
+    lo, hi = np.percentile(boots, [a, 100 - a])
     return corpus_wer(errs, words), float(lo), float(hi)
 
 
@@ -80,16 +92,20 @@ def paired_bootstrap_delta(
     errs_a: np.ndarray,
     errs_b: np.ndarray,
     words: np.ndarray,
-    n_boot: int = 2000,
+    n_boot: int = 4000,
     seed: int = 0,
+    groups: np.ndarray | None = None,
+    level: float = 0.95,
 ) -> tuple[float, float, float]:
-    """WER(a) - WER(b) on the same clips, with a paired 95 % CI."""
+    """WER(a) - WER(b) on the same clips, paired, with a (cluster) bootstrap CI."""
+    ga, gw = _cluster_sums(errs_a, words, groups)
+    gb, _ = _cluster_sums(errs_b, words, groups)
     rng = np.random.default_rng(seed)
-    n = len(words)
-    idx = rng.integers(0, n, size=(n_boot, n))
-    w = np.maximum(words[idx].sum(1), 1)
-    d = errs_a[idx].sum(1) / w - errs_b[idx].sum(1) / w
-    lo, hi = np.percentile(d, [2.5, 97.5])
+    idx = rng.integers(0, len(gw), size=(n_boot, len(gw)))
+    w = np.maximum(gw[idx].sum(1), 1)
+    d = ga[idx].sum(1) / w - gb[idx].sum(1) / w
+    a = 100 * (1 - level) / 2
+    lo, hi = np.percentile(d, [a, 100 - a])
     return corpus_wer(errs_a, words) - corpus_wer(errs_b, words), float(lo), float(hi)
 
 
