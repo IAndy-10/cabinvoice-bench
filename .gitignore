@@ -11,8 +11,12 @@ out/
 __pycache__/
 *.pyc
 .venv/
+.venv-eval/
 
 # OS / editor
 .DS_Store
 .vscode/
 .idea/
+
+# Downloaded models (see eval/README.md)
+models/dnsmos/

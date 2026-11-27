@@ -1,0 +1,154 @@
+"""Metrics for the CabinVoice Bench harness.
+
+- Normalised corpus WER with a clip-level bootstrap CI (fixes C6: the old
+  harness averaged per-file WER on un-normalised text).
+- DNSMOS P.835 (SIG / BAK / OVRL) via the Microsoft ONNX model.
+- PESQ (wb) / STOI as legacy proxies.
+- Zero-phase resampling helpers.
+"""
+from __future__ import annotations
+
+import functools
+from math import gcd
+from pathlib import Path
+
+import numpy as np
+from scipy.signal import resample_poly
+
+MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+
+
+# --------------------------------------------------------------------------
+# Resampling (zero-phase: resample_poly uses a symmetric FIR, no group delay)
+# --------------------------------------------------------------------------
+def resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
+    if sr_in == sr_out:
+        return x
+    g = gcd(sr_in, sr_out)
+    return resample_poly(x, sr_out // g, sr_in // g).astype(np.float32)
+
+
+# --------------------------------------------------------------------------
+# WER
+# --------------------------------------------------------------------------
+@functools.lru_cache(maxsize=1)
+def _normalizer():
+    from whisper.normalizers import EnglishTextNormalizer
+
+    return EnglishTextNormalizer()
+
+
+def normalise(text: str) -> str:
+    return _normalizer()(text).strip()
+
+
+def word_errors(ref: str, hyp: str) -> tuple[int, int]:
+    """Return (errors, ref_words) for one clip after Whisper English normalisation."""
+    import jiwer
+
+    r, h = normalise(ref), normalise(hyp)
+    n = len(r.split())
+    if n == 0:
+        return len(h.split()), 0
+    if not h:
+        return n, n
+    o = jiwer.process_words(r, h)
+    return o.substitutions + o.deletions + o.insertions, n
+
+
+def corpus_wer(errs: np.ndarray, words: np.ndarray) -> float:
+    """Corpus WER = total errors / total reference words."""
+    return float(errs.sum() / max(words.sum(), 1))
+
+
+def bootstrap_wer(
+    errs: np.ndarray,
+    words: np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> tuple[float, float, float]:
+    """Corpus WER with a 95 % percentile CI from resampling clips."""
+    rng = np.random.default_rng(seed)
+    n = len(errs)
+    idx = rng.integers(0, n, size=(n_boot, n))
+    boots = errs[idx].sum(1) / np.maximum(words[idx].sum(1), 1)
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return corpus_wer(errs, words), float(lo), float(hi)
+
+
+def paired_bootstrap_delta(
+    errs_a: np.ndarray,
+    errs_b: np.ndarray,
+    words: np.ndarray,
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> tuple[float, float, float]:
+    """WER(a) - WER(b) on the same clips, with a paired 95 % CI."""
+    rng = np.random.default_rng(seed)
+    n = len(words)
+    idx = rng.integers(0, n, size=(n_boot, n))
+    w = np.maximum(words[idx].sum(1), 1)
+    d = errs_a[idx].sum(1) / w - errs_b[idx].sum(1) / w
+    lo, hi = np.percentile(d, [2.5, 97.5])
+    return corpus_wer(errs_a, words) - corpus_wer(errs_b, words), float(lo), float(hi)
+
+
+# --------------------------------------------------------------------------
+# DNSMOS P.835 (non-personalised). Polynomial fits from DNS-Challenge
+# dnsmos_local.py map the raw model outputs onto the MOS scale.
+# --------------------------------------------------------------------------
+_DNSMOS_SR = 16_000
+_DNSMOS_LEN = int(9.01 * _DNSMOS_SR)
+_P_SIG = np.poly1d([-0.08397278, 1.22083953, 0.0052439])
+_P_BAK = np.poly1d([-0.13166888, 1.60915514, -0.39604546])
+_P_OVR = np.poly1d([-0.06766283, 1.11546468, 0.04602535])
+
+
+@functools.lru_cache(maxsize=1)
+def _dnsmos_session():
+    import onnxruntime as ort
+
+    path = MODELS_DIR / "dnsmos" / "sig_bak_ovr.onnx"
+    if not path.exists():
+        raise FileNotFoundError(f"DNSMOS model missing: {path} (see eval/README.md)")
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = 1
+    return ort.InferenceSession(str(path), so, providers=["CPUExecutionProvider"])
+
+
+def dnsmos_p835(audio_16k: np.ndarray) -> dict[str, float]:
+    """DNSMOS P.835 SIG/BAK/OVRL of a 16 kHz mono signal (mean over 9.01 s hops)."""
+    sess = _dnsmos_session()
+    x = np.asarray(audio_16k, dtype=np.float32)
+    while len(x) < _DNSMOS_LEN:  # DNSMOS tiles short clips
+        x = np.concatenate([x, x])
+    n_hops = max(int(np.floor(len(x) / _DNSMOS_SR - 9.01)) + 1, 1)
+    sig, bak, ovr = [], [], []
+    for i in range(n_hops):
+        seg = x[i * _DNSMOS_SR : i * _DNSMOS_SR + _DNSMOS_LEN]
+        if len(seg) < _DNSMOS_LEN:
+            continue
+        out = sess.run(None, {"input_1": seg[None, :]})[0][0]
+        sig.append(out[0]), bak.append(out[1]), ovr.append(out[2])
+    s, b, o = (float(np.mean(v)) for v in (sig, bak, ovr))
+    return {"sig": float(_P_SIG(s)), "bak": float(_P_BAK(b)), "ovrl": float(_P_OVR(o))}
+
+
+# --------------------------------------------------------------------------
+# Legacy intrusive proxies (16 kHz, aligned, equal length)
+# --------------------------------------------------------------------------
+def pesq_wb(ref_16k: np.ndarray, deg_16k: np.ndarray) -> float:
+    from pesq import pesq
+
+    n = min(len(ref_16k), len(deg_16k))
+    try:
+        return float(pesq(16_000, ref_16k[:n], deg_16k[:n], "wb"))
+    except Exception:  # pesq raises on silent / too-short signals
+        return float("nan")
+
+
+def stoi_score(ref_16k: np.ndarray, deg_16k: np.ndarray) -> float:
+    from pystoi import stoi
+
+    n = min(len(ref_16k), len(deg_16k))
+    return float(stoi(ref_16k[:n], deg_16k[:n], 16_000, extended=False))
