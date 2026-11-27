@@ -136,7 +136,7 @@ cabinvoice-bench/
 │   │   └── Common/                    SPSCRingBuffer, FIFOAdapter
 │   └── CLI/BlockProcessor.cpp         offline processor
 ├── Tests/             TestSTFTPerfectReconstruction, TestLatency, TestSileroVAD
-├── eval/              download script, evaluate.py, requirements
+├── eval/              benchmark harness (prepare.py, bench.py, metrics.py), CLI smoke test, download script; see eval/README.md
 └── models/            silero_vad.onnx
 ```
 
