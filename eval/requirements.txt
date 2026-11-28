@@ -10,4 +10,5 @@ pystoi>=0.4
 matplotlib>=3.8
 tabulate>=0.9
 resampy>=0.4
+sounddevice>=0.5     # anc/record.py (Experiment B)
 pytest>=8
