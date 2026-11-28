@@ -152,6 +152,7 @@ Full tables: `results/bench2/table.md`, `vad_sweep.md`, `split_path.md` (generat
 | Eval harness (WER + cluster CIs, DNSMOS, P.56, VAD sweep, split path) | Done |
 | In-car noise experiment on TCAR, split path | Done (one noise, one ASR) |
 | Harder noises, second ASR, real-acoustics recording | Planned |
+| Experiment B: desk ANC feasibility (`anc/`) | Analysis validated on a simulated testbed (`pytest anc`); desk recording not yet made |
 
 ## Project structure
 
@@ -171,6 +172,7 @@ cabinvoice-bench/
 │   │   └── Common/                    SPSCRingBuffer, FIFOAdapter
 │   └── CLI/BlockProcessor.cpp         offline processor
 ├── Tests/             TestSTFTPerfectReconstruction, TestLatency, TestSileroVAD
+├── anc/               Experiment B, desk ANC feasibility: guided recording, simulator, analysis, tests; see anc/README.md
 ├── eval/              benchmark harness (prepare.py, bench.py, metrics.py, vad_sweep.py, split_path.py, check_dnsmos.py), CLI smoke test, download script; see eval/README.md
 └── models/            silero_vad.onnx
 ```
@@ -182,6 +184,7 @@ cabinvoice-bench/
 - Digital mixing of read speech: no Lombard effect (people speak louder and differently in noise), no cabin acoustics.
 - One ASR (Whisper small.en, batch) and one VAD (Silero v5). Production in-car ASR is usually streaming and trained on in-domain data.
 - VAD ground truth is energy labels on the clean clip, not forced alignment. Thresholds other than 0.5 are replays of the hangover logic on saved probabilities.
+- Experiment B (`anc/`) is an offline study on a desk, not a vehicle; see `anc/README.md` for its own limitations.
 - `data/bench2` set speech level with an ad-hoc active level (0.83 dB above ITU-T P.56 on average); `prepare.py` now defaults to P.56.
 
 ## Key references
