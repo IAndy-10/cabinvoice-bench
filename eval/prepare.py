@@ -2,7 +2,8 @@
 """Build the in-car test set: clean speech + DEMAND TCAR noise at fixed SNRs.
 
 For each selected clean clip (fixed seed) and each SNR, a random TCAR excerpt is
-scaled so that  active-speech RMS / noise RMS = SNR  and added to the clean clip.
+scaled so that  active speech level / noise RMS = SNR  and added to the clean clip.
+Default: both A-weighted, speech level by ITU-T P.56 method B.
 A noise-only reel (no speech at all) is written per SNR at the *same noise gain*
 a speech clip would get, so false VAD onsets per minute are measured at the
 noise level the front-end actually faces.
@@ -42,6 +43,47 @@ def active_rms(x: np.ndarray, sr: int = SR, win_ms: float = 20.0, range_db: floa
     e = np.mean(frames**2, axis=1)
     keep = e >= e.max() * 10 ** (-range_db / 10)
     return float(np.sqrt(np.mean(e[keep])) + 1e-12)
+
+
+def p56_active_level(x: np.ndarray, sr: int = SR) -> tuple[float, float]:
+    """ITU-T P.56 method B active speech level.  Returns (active RMS, activity factor).
+
+    Envelope: two cascaded one-pole smoothers of |x| (time constant 30 ms); a sample
+    is active for threshold c_j if the envelope reached c_j within the last 200 ms
+    (hangover).  A_j = energy / active samples; the level is where A_j (dB) sits
+    the 15.9 dB margin above the threshold C_j (dB), interpolated between the
+    thresholds that bracket it.  Thresholds: powers of 2 over 2^-20 .. 2^0 (float audio).
+    """
+    from scipy.signal import lfilter
+
+    x = np.asarray(x, dtype=np.float64)
+    n = len(x)
+    g = np.exp(-1.0 / (sr * 0.03))
+    p = lfilter([1 - g], [1, -g], np.abs(x))
+    q = lfilter([1 - g], [1, -g], p)
+    hang = int(round(0.2 * sr))
+    idx = np.arange(n)
+    energy = float(np.sum(x**2))
+    if energy <= 0:
+        return 0.0, 0.0
+    c_db, a_db = [], []
+    for j in range(-20, 1):
+        c = 2.0**j
+        last = np.maximum.accumulate(np.where(q >= c, idx, -hang - 1))
+        act = int(np.sum(idx - last < hang))
+        if act == 0:
+            break
+        c_db.append(20 * np.log10(c))
+        a_db.append(10 * np.log10(energy / act))
+    d = np.array(a_db) - np.array(c_db) - 15.9           # decreases as the threshold rises
+    k = int(np.argmax(d <= 0)) if np.any(d <= 0) else len(d) - 1
+    if k == 0 or d[k] > 0:                               # margin never crossed: take the nearest threshold
+        lvl_db = a_db[k]
+    else:
+        f = d[k - 1] / (d[k - 1] - d[k])
+        lvl_db = a_db[k - 1] + f * (a_db[k] - a_db[k - 1])
+    lvl = 10 ** (lvl_db / 20)
+    return float(lvl), float(energy / (n * lvl**2))
 
 
 def a_weight(x: np.ndarray, sr: int = SR) -> np.ndarray:
@@ -116,6 +158,9 @@ def main() -> None:
     ap.add_argument("--snr-mode", choices=["aw", "broadband"], default="aw",
                     help="aw: A-weighted active-speech vs A-weighted noise (default); broadband: plain RMS "
                          "(meaningless for low-frequency car noise; kept for comparison)")
+    ap.add_argument("--speech-level", choices=["p56", "adhoc"], default="p56",
+                    help="p56: ITU-T P.56 method B active level (default); adhoc: RMS of 20 ms frames within "
+                         "30 dB of the loudest (used for data/bench2, see eval/README.md for the offset)")
     ap.add_argument("--min-sec", type=float, default=1.5)
     args = ap.parse_args()
 
@@ -140,7 +185,8 @@ def main() -> None:
     clip_iter = libri_iter() if args.libri else vb_iter()
 
     def sp_level(x):
-        return active_rms(a_weight(x) if args.snr_mode == "aw" else x)
+        y = a_weight(x) if args.snr_mode == "aw" else x
+        return p56_active_level(y)[0] if args.speech_level == "p56" else active_rms(y)
 
     def nz_level(x):
         return float(np.sqrt(np.mean((a_weight(x) if args.snr_mode == "aw" else x) ** 2)) + 1e-12)
@@ -156,7 +202,7 @@ def main() -> None:
         (args.out / sub).mkdir(parents=True, exist_ok=True)
 
     manifest = {"seed": args.seed, "snrs": args.snrs, "noise": "DEMAND TCAR ch01 48k", "snr_mode": args.snr_mode,
-                "noise_hpf_hz": args.noise_hpf,
+                "noise_hpf_hz": args.noise_hpf, "speech_level": args.speech_level,
                 "corpus": "librispeech-test-clean" if args.libri else "voicebank-test", "clips": [], "reel": {}}
     speech_levels = []
     for cid, speaker, ref, x in clip_iter:
