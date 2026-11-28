@@ -133,21 +133,27 @@ def _dnsmos_session():
 
 
 def dnsmos_p835(audio_16k: np.ndarray) -> dict[str, float]:
-    """DNSMOS P.835 SIG/BAK/OVRL of a 16 kHz mono signal (mean over 9.01 s hops)."""
+    """DNSMOS P.835 SIG/BAK/OVRL of a 16 kHz mono signal.
+
+    Follows Microsoft's dnsmos_local.py (checked 2026-11-27): short clips are tiled
+    to >= 9.01 s, hops of 1 s with num_hops = int(floor(len_s) - 9.01) + 1, and the
+    polynomial mapping is applied per segment *before* averaging.  Only the
+    resampler differs (resample_poly here, librosa there)."""
     sess = _dnsmos_session()
     x = np.asarray(audio_16k, dtype=np.float32)
     while len(x) < _DNSMOS_LEN:  # DNSMOS tiles short clips
         x = np.concatenate([x, x])
-    n_hops = max(int(np.floor(len(x) / _DNSMOS_SR - 9.01)) + 1, 1)
+    n_hops = int(np.floor(len(x) / _DNSMOS_SR) - 9.01) + 1
     sig, bak, ovr = [], [], []
     for i in range(n_hops):
-        seg = x[i * _DNSMOS_SR : i * _DNSMOS_SR + _DNSMOS_LEN]
+        # same float end index as the reference: (i + 9.01) * fs can round one sample
+        # short, and the reference then skips that hop; mirrored to match it exactly
+        seg = x[i * _DNSMOS_SR : int((i + 9.01) * _DNSMOS_SR)]
         if len(seg) < _DNSMOS_LEN:
             continue
-        out = sess.run(None, {"input_1": seg[None, :]})[0][0]
-        sig.append(out[0]), bak.append(out[1]), ovr.append(out[2])
-    s, b, o = (float(np.mean(v)) for v in (sig, bak, ovr))
-    return {"sig": float(_P_SIG(s)), "bak": float(_P_BAK(b)), "ovrl": float(_P_OVR(o))}
+        s, b, o = sess.run(None, {"input_1": seg[None, :]})[0][0]
+        sig.append(_P_SIG(s)), bak.append(_P_BAK(b)), ovr.append(_P_OVR(o))
+    return {"sig": float(np.mean(sig)), "bak": float(np.mean(bak)), "ovrl": float(np.mean(ovr))}
 
 
 # --------------------------------------------------------------------------

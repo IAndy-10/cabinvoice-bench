@@ -180,6 +180,29 @@ def load_cond(res: Path, snr: str, config: str) -> list[dict]:
     return [json.loads(p.read_text()) for p in sorted(d.glob("*.json"))] if d.is_dir() else []
 
 
+def cmd_rescore_dnsmos(a: argparse.Namespace) -> None:
+    """Recompute DNSMOS in every stored per-clip result from the saved processed audio
+    (after the 2026-11-27 fix to match Microsoft's dnsmos_local.py framing/mapping)."""
+    man = json.loads((a.bench / "manifest.json").read_text())
+    jobs = []
+    for snr in ["clean", *map(str, man["snrs"])]:
+        for d in sorted((a.results / snr).glob("*")) if (a.results / snr).is_dir() else []:
+            for rf in sorted(d.glob("*.json")):
+                wav = (a.bench / "clean" / f"{rf.stem}.wav") if snr == "clean" else \
+                      (a.bench / "out" / f"snr{snr}" / d.name / f"{rf.stem}.wav")
+                jobs.append((rf, wav))
+    jobs = jobs[a.shard::a.nshards]                  # run several processes with --shard k --nshards n
+    log.info("rescoring DNSMOS for %d results (shard %d/%d)", len(jobs), a.shard, a.nshards)
+    for k, (rf, wav) in enumerate(jobs):
+        r = json.loads(rf.read_text())
+        if r.get("dnsmos_version") == 2:
+            continue
+        r.update({f"dnsmos_{key}": v for key, v in M.dnsmos_p835(load16(wav)).items()}, dnsmos_version=2)
+        rf.write_text(json.dumps(r))
+        if k % 500 == 0:
+            log.info("%d / %d", k, len(jobs))
+
+
 def cmd_report(a: argparse.Namespace) -> None:
     man = json.loads((a.bench / "manifest.json").read_text())
     snrs = [str(s) for s in man["snrs"]]
@@ -198,6 +221,20 @@ def cmd_report(a: argparse.Namespace) -> None:
                      f"{len(clean)} clips, {len(set(g))} speakers, {int(w.sum())} words. "
                      f"CIs: speaker-cluster bootstrap, 95%; paired deltas {100*d_level:.1f}% "
                      f"(Bonferroni over {n_primary} primary comparisons: wiener-1.0 and rnnoise vs bypass at each SNR).\n")
+
+    # Whisper sometimes loops ("I was so surprised. I was so surprised. ..."): one clip can
+    # add 100+ insertions.  Robustness check: WER with each clip's errors capped at its
+    # reference length, and the number of clips where errors exceed words + 3.
+    rob = ["\n### Hallucination check (errors capped at reference words per clip)\n",
+           "| condition | front-end | WER % | capped WER % | looping clips |", "|---|---|---|---|---|"]
+    for snr in ["clean", *snrs]:
+        for config in configs:
+            rs = load_cond(a.results, snr, config)
+            if not rs:
+                continue
+            e = np.array([r["errs"] for r in rs]); w = np.array([r["words"] for r in rs])
+            rob.append(f"| {snr} | {config} | {100*e.sum()/w.sum():.1f} | "
+                       f"{100*np.minimum(e, w).sum()/w.sum():.1f} | {int(np.sum(e > w + 3))} |")
 
     for snr in snrs:
         base = {r["id"]: r for r in load_cond(a.results, snr, "bypass")}
@@ -232,7 +269,7 @@ def cmd_report(a: argparse.Namespace) -> None:
                 "pesq": float(m("pesq")), "stoi": float(m("stoi")),
             }
         lines.append("")
-    text = "\n".join(lines)
+    text = "\n".join(lines + rob)
     print(text)
     a.results.mkdir(parents=True, exist_ok=True)
     (a.results / "table.md").write_text(text)
@@ -289,7 +326,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("run", cmd_run), ("report", cmd_report)):
+    for name, fn in (("run", cmd_run), ("report", cmd_report), ("rescore-dnsmos", cmd_rescore_dnsmos)):
         p = sub.add_parser(name)
         p.add_argument("--bench", type=Path, default=Path("data/bench"))
         p.add_argument("--results", type=Path, default=Path("results/bench"))
@@ -302,6 +339,9 @@ def main() -> None:
             p.add_argument("--n-clips", type=int, default=0)
             p.add_argument("--jobs", type=int, default=4)
             p.add_argument("--skip-clean", action="store_true", help="skip the unprocessed-clean ASR ceiling")
+        elif name == "rescore-dnsmos":
+            p.add_argument("--shard", type=int, default=0)
+            p.add_argument("--nshards", type=int, default=1)
         else:
             p.add_argument("--no-plots", action="store_true")
     a = ap.parse_args()
