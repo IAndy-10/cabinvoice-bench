@@ -93,18 +93,52 @@ The Silero VAD v5 model ships in `models/silero_vad.onnx` (MIT). The plugin look
 - `--no-vad` falls back to treating the first 500 ms as noise (legacy behaviour).
 - `--mode whisper-tuned` is kept only for older result files (α = 0.92, floor −20 dB).
 
-## Evaluation (planned, see status)
+## Evaluation
 
 | Layer | Metric |
 |-------|--------|
-| Audio | DNSMOS P.835 (SIG / BAK / OVRL), PESQ and STOI as legacy proxies, latency-aligned |
-| Cost | Measured algorithmic latency, mean and worst-case block time |
-| Recognition | Normalised corpus WER ± bootstrap 95% CI (Whisper, temperature 0) |
-| Turn-taking | False VAD onsets per minute on noise-only audio; onset delay on speech |
+| Recognition | Normalised corpus WER, speaker-cluster bootstrap 95% CI, Bonferroni-adjusted paired deltas (Whisper small.en, temperature 0) |
+| Turn-taking | Missed-speech rate vs energy labels on the clean clip; false VAD onsets per minute on a 5-min noise-only reel; threshold sweep |
+| End to end | **VAD-gated WER**: the ASR hears only the segments the VAD passed (200 ms pre-roll), so VAD misses become deleted words |
+| Audio | DNSMOS P.835 (SIG / BAK / OVRL, checked against Microsoft's `dnsmos_local.py`), PESQ and STOI as legacy proxies |
+| Cost | Measured algorithmic latency (tests), block time |
 
-**Conditions:** clean speech (VoiceBank+DEMAND clean set, a SLURP subset) mixed with recorded in-car noise (DEMAND `TCAR`, ETSI EG 202 396-1 vehicle noises) at controlled SNRs, the EG 202 396 approach of recorded vehicle noise plus lab speech. A real-acoustics check replays the car noise through loudspeakers while speech is recorded on a single microphone.
+**Conditions (`data/bench2`):**
+- Speech: LibriSpeech test-clean, 200 clips, 40 speakers, 2,528 words.
+- Noise: recorded in-car noise (DEMAND `TCAR`, channel 1, 100 Hz high-pass), mixed at A-weighted SNR 10 / 0 / −5 dB(A). By ITU-T P.56 active level these are ≈ 9.2 / −0.8 / −5.8 dB(A); see `eval/README.md`.
+- Commands to reproduce: `eval/README.md`.
 
-**Front-ends compared:** Bypass, Wiener at s ∈ {0.25, 0.5, 1}, RNNoise, and a split path (full-strength filter → VAD, Bypass or s = 0.25 → ASR).
+### Results (Whisper small.en, TCAR)
+
+**1. Suppression never helped recognition, and it hurt more as noise got worse.** WER % on the full clip (bypass vs full-strength filters; Δ vs bypass with adjusted CI):
+
+| front-end | 10 dB(A) | 0 dB(A) | −5 dB(A) |
+|---|---|---|---|
+| Bypass | 4.8 | 11.1 | 23.8 |
+| Wiener s = 0.5 | 4.8 | 11.7 | 26.1 |
+| Wiener s = 1.0 | 6.1 (+1.3 [+0.2, +2.6]) | 16.9 (+5.8 [+3.7, +8.4]) | 31.4 (+7.6 [+4.8, +10.2]) |
+| RNNoise | 6.2 (+1.4 [+0.1, +3.0]) | 21.4 (+10.3 [+7.8, +13.2]) | 52.6 (+28.8 [+22.9, +35.2]) |
+
+**2. The VAD needs suppression, but against misses, not false triggers.**
+- Silero produced no false onsets on 5 min of TCAR, even unprocessed. Full-strength Wiener added 0.6 to 0.8 per minute.
+- Without suppression the VAD went deaf. At threshold 0.5 it missed 21% of speech frames at 0 dB(A) and 80% at −5 dB(A); with RNNoise it missed 10% and 36%, with Wiener s = 0.5 11% and 30%.
+
+**3. The split path (suppressed signal → VAD, raw signal → ASR) was the best system at every SNR.** VAD-gated WER %:
+
+| VAD path → ASR path | 10 dB(A) | 0 dB(A) | −5 dB(A) |
+|---|---|---|---|
+| Bypass → Bypass | 4.6 | 24.8 | 82.6 |
+| RNNoise → RNNoise | 6.1 | 21.6 | 64.5 |
+| Wiener 1.0 → Wiener 1.0 | 5.9 | 28.4 | 52.0 |
+| **RNNoise → Bypass** | **4.8** | **13.0** | **45.3** |
+| **Wiener 0.5 → Bypass** | **4.8** | **14.5** | **40.4** |
+
+- At 10 dB(A) the split path costs nothing compared with bypass: +0.2 [−0.4, +0.9].
+- Compared with the best single-path system it is better by −8.6 [−10.9, −6.5] points at 0 dB(A) and −6.6 [−12.3, −0.2] at −5 dB(A) (paired, Bonferroni-adjusted).
+
+**4. Perceived quality ranks the front-ends in reverse.** At 0 dB(A), RNNoise has the best DNSMOS (OVRL 1.86, BAK 3.07) and the worst WER (21.4%). Bypass has the worst DNSMOS (OVRL 1.12, BAK 1.20) and the best WER (11.1%).
+
+Full tables: `results/bench2/table.md`, `vad_sweep.md`, `split_path.md` (generated, not committed). Results are specific to this ASR, this VAD and this noise recording.
 
 ## Status
 
@@ -113,10 +147,11 @@ The Silero VAD v5 model ships in `models/silero_vad.onnx` (MIT). The plugin look
 | STFT/OLA engine | Done; reconstruction and latency tests pass |
 | Wiener + strength, RNNoise (48 kHz guard, measured latency) | Done; latency test passes |
 | Silero VAD v5 (worker thread, anti-aliased downsampler) | Done; model test passes |
-| JUCE plugin (Standalone, VST3, AU) | Being rebuilt after the VAD/parameter changes; pluginval pending |
-| `CabinVoiceBenchCLI` (latency-aligned, VAD-gated, VAD events) | Written; build pending |
-| Eval harness (normalised WER + CIs, DNSMOS, noise mixing) | Next |
-| In-car noise experiment, split path | Planned |
+| JUCE plugin (Standalone, VST3, AU) | Builds; manual launch check and pluginval pending |
+| `CabinVoiceBenchCLI` (latency-aligned, VAD-gated, VAD events) | Done; smoke test passes |
+| Eval harness (WER + cluster CIs, DNSMOS, P.56, VAD sweep, split path) | Done |
+| In-car noise experiment on TCAR, split path | Done (one noise, one ASR) |
+| Harder noises, second ASR, real-acoustics recording | Planned |
 
 ## Project structure
 
@@ -136,24 +171,32 @@ cabinvoice-bench/
 │   │   └── Common/                    SPSCRingBuffer, FIFOAdapter
 │   └── CLI/BlockProcessor.cpp         offline processor
 ├── Tests/             TestSTFTPerfectReconstruction, TestLatency, TestSileroVAD
-├── eval/              download script, evaluate.py, requirements
+├── eval/              benchmark harness (prepare.py, bench.py, metrics.py, vad_sweep.py, split_path.py, check_dnsmos.py), CLI smoke test, download script; see eval/README.md
 └── models/            silero_vad.onnx
 ```
 
 ## Limitations
 
-Single microphone (no beamforming), no acoustic echo cancellation, no calibrated SPL, and in-car noise comes from public recordings rather than a vehicle under test.
+- Single microphone (no beamforming), no acoustic echo cancellation, no calibrated SPL.
+- In-car noise comes from one public recording (DEMAND `TCAR`) rather than a vehicle under test. The noise-only reel is cut from the same recording as the mixes.
+- Digital mixing of read speech: no Lombard effect (people speak louder and differently in noise), no cabin acoustics.
+- One ASR (Whisper small.en, batch) and one VAD (Silero v5). Production in-car ASR is usually streaming and trained on in-domain data.
+- VAD ground truth is energy labels on the clean clip, not forced alignment. Thresholds other than 0.5 are replays of the hangover logic on saved probabilities.
+- `data/bench2` set speech level with an ad-hoc active level (0.83 dB above ITU-T P.56 on average); `prepare.py` now defaults to P.56.
 
 ## Key references
 
 - Ephraim, Y. & Malah, D. (1984). "Speech Enhancement Using a Minimum Mean-Square Error Short-Time Spectral Amplitude Estimator." IEEE Trans. ASSP.
 - Valin, J.-M. (2018). "A Hybrid DSP/Deep Learning Approach to Real-Time Full-Band Speech Enhancement." IEEE MMSP.
+- Iwamoto, K. et al. (2022). "How Bad Are Artifacts?: Analyzing the Impact of Speech Enhancement Errors on ASR." Interspeech.
 - Chondhekar, S. et al. (2025). "When De-noising Hurts: A Systematic Study of Speech Enhancement Effects on Modern Medical ASR Systems." arXiv:2512.17562.
 - Reddy, C. K. A., Gopal, V. & Cutler, R. (2022). "DNSMOS P.835." ICASSP.
 - Valentini-Botinhao, C. et al. (2016). "Speech Enhancement for a Noise-Robust Text-to-Speech Synthesis System." Interspeech.
 - Thiemann, J., Ito, N. & Vincent, E. (2013). "The Diverse Environments Multi-channel Acoustic Noise Database (DEMAND)."
 - Bastianelli, E. et al. (2020). "SLURP: A Spoken Language Understanding Resource Package." EMNLP.
 - ETSI EG 202 396-1: background noise simulation for speech quality testing.
+- ITU-T P.56: objective measurement of active speech level.
+- Panayotov, V. et al. (2015). "LibriSpeech: An ASR Corpus Based on Public Domain Audio Books." ICASSP.
 - Silero VAD: https://github.com/snakers4/silero-vad
 
 ## License
