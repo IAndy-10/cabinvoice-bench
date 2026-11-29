@@ -8,7 +8,9 @@
 #include "../Source/DSP/STFT/STFTEngine.h"
 #include "../Source/DSP/Wiener/WienerSuppressor.h"
 #include "../Source/DSP/RNNoise/RNNoiseWrapper.h"
+#include "../Source/DSP/Common/FIFOAdapter.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -113,6 +115,25 @@ int main()
             stft.process(d, n, [&](std::complex<float>* b, size_t k) { w.process(b, k, true); });
         });
         ok &= check("wiener", measureDelay(input, out, 3000), stft.getLatencySamples());
+    }
+
+    {   // FIFOAdapter (RNNoise's frame adapter) with an identity frame: every
+        // sample must come out exactly, frameSize - 1 later. Catches lost frames
+        // at the ring wrap, which a cross-correlation delay check cannot see.
+        FIFOAdapter fifo; fifo.prepare(RNNoiseWrapper::kRNNoiseFrameSize);
+        auto out = runBlocks(input, [&](float* d, size_t n) {
+            fifo.process(d, d, n, [](float* in, float* o) {
+                std::copy(in, in + RNNoiseWrapper::kRNNoiseFrameSize, o);
+            });
+        });
+        const size_t lat = fifo.getLatencySamples();
+        size_t lost = 0;
+        for (size_t n = 0; n + lat < input.size(); ++n)
+            if (out[n + lat] != input[n]) ++lost;
+        const bool fifoOk = lost == 0;
+        std::printf("  %-10s exact identity, %zu of %zu samples differ  %s\n",
+                    "fifo", lost, input.size() - lat, fifoOk ? "PASS" : "FAIL");
+        ok &= fifoOk;
     }
 
     {   // RNNoise
