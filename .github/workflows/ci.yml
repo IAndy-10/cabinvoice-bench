@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Build + tests (macOS arm64)
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ONNX Runtime
+        run: brew install onnxruntime
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j"$(sysctl -n hw.ncpu)"
+
+      # STFT reconstruction, reported latency per mode, Silero v5 model,
+      # and zero heap ops / locks on the audio thread.
+      - name: Tests (ctest)
+        run: ctest --test-dir build --output-on-failure
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: CLI smoke test
+        run: |
+          python -m pip install --quiet numpy soundfile scipy
+          python eval/smoke_cli.py build/CabinVoiceBenchCLI_artefacts/Release/CabinVoiceBenchCLI
