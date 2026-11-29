@@ -124,11 +124,17 @@ The Silero VAD v5 model ships in `models/silero_vad.onnx` (MIT). The plugin look
 | Wiener s = 1.0 | 6.1 (+1.3 [+0.2, +2.6]) | 16.9 (+5.8 [+3.7, +8.4]) | 31.4 (+7.6 [+4.8, +10.2]) |
 | RNNoise | 6.2 (+1.4 [+0.1, +3.0]) | 21.4 (+10.3 [+7.8, +13.2]) | 52.6 (+28.8 [+22.9, +35.2]) |
 
+![Full-clip WER against false VAD onsets per minute for each front-end, one panel per SNR](docs/img/two_cleans.png)
+*Full-clip WER vs false VAD onsets/min on the noise-only reel (threshold 0.5). No front-end has a lower WER than bypass (Wiener 0.5 ties it at 10 dB(A)); only Wiener 0.5 and 1.0 produced false onsets.*
+
 **2. The VAD needs suppression, but against misses, not false triggers.**
-- Silero produced no false onsets on 5 min of TCAR, even unprocessed. Full-strength Wiener added 0.6 to 0.8 per minute.
+- At the default threshold 0.5, Silero produced no false onsets on 5 min of TCAR, even unprocessed (one onset in 5 min only at threshold 0.05). Full-strength Wiener added 0.6 to 0.8 per minute.
 - Without suppression the VAD went deaf. At threshold 0.5 it missed 21% of speech frames at 0 dB(A) and 80% at −5 dB(A); with RNNoise it missed 10% and 36%, with Wiener s = 0.5 11% and 30%.
 
-**3. The split path (suppressed signal → VAD, raw signal → ASR) was the best system at every SNR.** VAD-gated WER %:
+![Missed speech frames against false VAD onsets per minute as the Silero threshold sweeps 0.05 to 0.95, one panel per SNR](docs/img/vad_curves.png)
+*Silero threshold sweep (0.05–0.95): missed speech frames vs false onsets/min. At the best zero-false-onset threshold, bypass misses 7.1% of speech at 0 dB(A) (best suppressor 5.2%) but 58.9% at −5 dB(A) (best 17.5%, Wiener 0.5).*
+
+**3. The split path (suppressed signal → VAD, raw signal → ASR) was the best system at 0 and −5 dB(A), and cost nothing at 10 dB(A).** VAD-gated WER %:
 
 | VAD path → ASR path | 10 dB(A) | 0 dB(A) | −5 dB(A) |
 |---|---|---|---|
