@@ -13,8 +13,12 @@ public:
     void prepare(size_t frameSize, size_t maxBlockSize = 4096) {
         _frameSize = frameSize;
         _inputFIFO.resize(frameSize, 0.0f);
-        // Output ring sized for max block + one extra frame
-        _outputRingSize = frameSize + maxBlockSize;
+        // Output ring holds at least max block + one frame, rounded up to a whole
+        // number of frames: each callback writes one contiguous frame starting at
+        // a multiple of frameSize, so the ring end must fall on a frame boundary
+        // or the last frame of each lap runs past the buffer (and is lost).
+        const size_t frames = (frameSize + maxBlockSize + frameSize - 1) / frameSize;
+        _outputRingSize = frames * frameSize;
         _outputRing.resize(_outputRingSize, 0.0f);
         _inputWritePos = 0;
         _outputWritePos = 0;
