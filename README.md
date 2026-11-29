@@ -1,5 +1,7 @@
 # CabinVoice Bench
 
+[![CI](https://github.com/IAndy-10/cabinvoice-bench/actions/workflows/ci.yml/badge.svg)](https://github.com/IAndy-10/cabinvoice-bench/actions/workflows/ci.yml)
+
 Real-time, single-microphone speech enhancement front-end for in-car voice assistants, and a measurement harness that follows each front-end choice from the microphone to the recognizer and the turn-taking decision.
 
 ```
@@ -117,6 +119,8 @@ The Silero VAD v5 model ships in `models/silero_vad.onnx` (MIT). The plugin look
 - Commands to reproduce: `eval/README.md`.
 
 ### Results (Whisper small.en, TCAR)
+
+> **RNNoise numbers pending re-run.** A bug in RNNoise's frame adapter (`FIFOAdapter`, fixed after v1.0) zeroed about 4.9% of RNNoise output samples, one short gap roughly every 100 ms. Every RNNoise figure below, including the split-path rows that use RNNoise for the VAD, was measured with that bug. Bypass and Wiener do not use the adapter and are unaffected.
 
 **1. Suppression never helped recognition, and it hurt more as noise got worse.** WER % on the full clip (bypass vs full-strength filters; Δ vs bypass with adjusted CI):
 
