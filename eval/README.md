@@ -23,6 +23,8 @@ curl -L https://www.openslr.org/resources/12/test-clean.tar.gz | tar xz -C data/
     --tcar data/demand/TCAR_48k.zip --out data/bench2 --snrs 10 0 -5
 for s in 10 0 -5; do .venv-eval/bin/python eval/bench.py run --bench data/bench2 --results results/bench2 --snrs $s \
     --configs bypass wiener-0.25 wiener-0.5 wiener-1.0 rnnoise & done; wait          # resumable; ~2.5 h on a laptop CPU
+# On an 8 GB laptop, run the SNRs one at a time (drop the `&`), with --jobs 3 and OMP_NUM_THREADS=4.
+# Three parallel Whisper processes restarted a MacBook during the RNNoise re-run.
 .venv-eval/bin/python eval/bench.py report  --bench data/bench2 --results results/bench2   # table.md, summary.json, plots
 .venv-eval/bin/python eval/vad_sweep.py     --bench data/bench2 --results results/bench2   # VAD operating curves
 for s in 10 0 -5; do .venv-eval/bin/python eval/split_path.py run --bench data/bench2 --results results/bench2 --snrs $s & done; wait

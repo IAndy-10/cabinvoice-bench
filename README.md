@@ -120,41 +120,43 @@ The Silero VAD v5 model ships in `models/silero_vad.onnx` (MIT). The plugin look
 
 ### Results (Whisper small.en, TCAR)
 
-> **RNNoise numbers pending re-run.** A bug in RNNoise's frame adapter (`FIFOAdapter`, fixed after v1.0) zeroed about 4.9% of RNNoise output samples, one short gap roughly every 100 ms. Every RNNoise figure below, including the split-path rows that use RNNoise for the VAD, was measured with that bug. Bypass and Wiener do not use the adapter and are unaffected.
+RNNoise numbers were re-measured after the `FIFOAdapter` fix in v1.0.1. In v1.0, that bug zeroed about 4.9% of RNNoise output.
 
-**1. Suppression never helped recognition, and it hurt more as noise got worse.** WER % on the full clip (bypass vs full-strength filters; Δ vs bypass with adjusted CI):
+**1. Suppression never helped recognition, and it hurt more as noise got worse.** WER % on the full clip. In brackets: the change against bypass, with its adjusted CI.
 
 | front-end | 10 dB(A) | 0 dB(A) | −5 dB(A) |
 |---|---|---|---|
 | Bypass | 4.8 | 11.1 | 23.8 |
 | Wiener s = 0.5 | 4.8 | 11.7 | 26.1 |
 | Wiener s = 1.0 | 6.1 (+1.3 [+0.2, +2.6]) | 16.9 (+5.8 [+3.7, +8.4]) | 31.4 (+7.6 [+4.8, +10.2]) |
-| RNNoise | 6.2 (+1.4 [+0.1, +3.0]) | 21.4 (+10.3 [+7.8, +13.2]) | 52.6 (+28.8 [+22.9, +35.2]) |
+| RNNoise | 5.8 (+0.9 [+0.0, +2.1]) | 19.7 (+8.6 [+6.0, +11.6]) | 60.6 (+36.7 [+23.7, +58.5]) |
+
+At −5 dB(A), Whisper got stuck repeating itself on 4 RNNoise clips. Two of them ("do not, do not, …") add 257 wrong words. With errors capped at each clip's length, RNNoise's WER is 50.4%. It is still the worst front-end.
 
 ![Full-clip WER against false VAD onsets per minute for each front-end, one panel per SNR](docs/img/two_cleans.png)
 *Full-clip WER vs false VAD onsets/min on the noise-only reel (threshold 0.5). No front-end has a lower WER than bypass (Wiener 0.5 ties it at 10 dB(A)); only Wiener 0.5 and 1.0 produced false onsets.*
 
 **2. The VAD needs suppression, but against misses, not false triggers.**
 - At the default threshold 0.5, Silero produced no false onsets on 5 min of TCAR, even unprocessed (one onset in 5 min only at threshold 0.05). Full-strength Wiener added 0.6 to 0.8 per minute.
-- Without suppression the VAD went deaf. At threshold 0.5 it missed 21% of speech frames at 0 dB(A) and 80% at −5 dB(A); with RNNoise it missed 10% and 36%, with Wiener s = 0.5 11% and 30%.
+- Without suppression the VAD went deaf. At threshold 0.5 it missed 21% of speech frames at 0 dB(A) and 80% at −5 dB(A). With RNNoise it missed 9% and 32%; with Wiener s = 0.5, 11% and 30%.
 
 ![Missed speech frames against false VAD onsets per minute as the Silero threshold sweeps 0.05 to 0.95, one panel per SNR](docs/img/vad_curves.png)
-*Silero threshold sweep (0.05–0.95): missed speech frames vs false onsets/min. At the best zero-false-onset threshold, bypass misses 7.1% of speech at 0 dB(A) (best suppressor 5.2%) but 58.9% at −5 dB(A) (best 17.5%, Wiener 0.5).*
+*Silero threshold sweep (0.05–0.95): missed speech frames vs false onsets/min. At the best zero-false-onset threshold, bypass misses 7.1% of speech at 0 dB(A) (best suppressors 5.2%, RNNoise and Wiener 0.25). At −5 dB(A) it misses 58.9% (best 17.5%, Wiener 0.5; RNNoise 19.1%).*
 
 **3. The split path (suppressed signal → VAD, raw signal → ASR) was the best system at 0 and −5 dB(A), and cost nothing at 10 dB(A).** VAD-gated WER %:
 
 | VAD path → ASR path | 10 dB(A) | 0 dB(A) | −5 dB(A) |
 |---|---|---|---|
 | Bypass → Bypass | 4.6 | 24.8 | 82.6 |
-| RNNoise → RNNoise | 6.1 | 21.6 | 64.5 |
+| RNNoise → RNNoise | 6.1 | 20.3 | 57.1 |
 | Wiener 1.0 → Wiener 1.0 | 5.9 | 28.4 | 52.0 |
-| **RNNoise → Bypass** | **4.8** | **13.0** | **45.3** |
+| **RNNoise → Bypass** | **4.8** | **13.0** | **41.3** |
 | **Wiener 0.5 → Bypass** | **4.8** | **14.5** | **40.4** |
 
-- At 10 dB(A) the split path costs nothing compared with bypass: +0.2 [−0.4, +0.9].
-- Compared with the best single-path system it is better by −8.6 [−10.9, −6.5] points at 0 dB(A) and −6.6 [−12.3, −0.2] at −5 dB(A) (paired, Bonferroni-adjusted).
+- At 10 dB(A) the split path costs nothing compared with bypass: +0.2 [−0.4, +0.8].
+- It beats the best single-path system by 7.4 points at 0 dB(A) (−7.4 [−9.7, −5.0]) and by 10.6 points at −5 dB(A) (−10.6 [−16.1, −5.7]). Paired deltas, Bonferroni-adjusted.
 
-**4. Perceived quality ranks the front-ends in reverse.** At 0 dB(A), RNNoise has the best DNSMOS (OVRL 1.86, BAK 3.07) and the worst WER (21.4%). Bypass has the worst DNSMOS (OVRL 1.12, BAK 1.20) and the best WER (11.1%).
+**4. Perceived quality ranks the front-ends in reverse.** At 0 dB(A), RNNoise has the best DNSMOS (OVRL 1.97, BAK 3.14) and the worst WER (19.7%). Bypass has the worst DNSMOS (OVRL 1.12, BAK 1.20) and the best WER (11.1%).
 
 Full tables: `results/bench2/table.md`, `vad_sweep.md`, `split_path.md` (generated, not committed). Results are specific to this ASR, this VAD and this noise recording.
 
