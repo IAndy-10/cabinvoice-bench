@@ -206,6 +206,7 @@ def cmd_rescore_dnsmos(a: argparse.Namespace) -> None:
 def cmd_report(a: argparse.Namespace) -> None:
     man = json.loads((a.bench / "manifest.json").read_text())
     snrs = [str(s) for s in man["snrs"]]
+    a.snr_unit = "dB(A)" if man.get("snr_mode") == "aw" else "dB"   # bench2 mixes are A-weighted
     configs = [c for c in CONFIGS if any((a.results / s / c).is_dir() for s in snrs)]
     lines, summary = [], {}
     spk = {c["id"]: c.get("speaker", c["id"].split("_")[0]) for c in man["clips"]}
@@ -239,7 +240,7 @@ def cmd_report(a: argparse.Namespace) -> None:
     for snr in snrs:
         base = {r["id"]: r for r in load_cond(a.results, snr, "bypass")}
         reel = json.loads((a.results / f"reel_snr{snr}.json").read_text()) if (a.results / f"reel_snr{snr}.json").exists() else {}
-        lines += [f"### TCAR @ {snr} dB SNR\n",
+        lines += [f"### TCAR @ {snr} {a.snr_unit} SNR\n",
                   "| front-end | WER % [95% CI] | ΔWER vs bypass (paired, adj. CI) | false onsets/min | VAD recall | SIG | BAK | OVRL | PESQ | STOI |",
                   "|---|---|---|---|---|---|---|---|---|---|"]
         for config in configs:
@@ -278,6 +279,10 @@ def cmd_report(a: argparse.Namespace) -> None:
         plots(a, summary, snrs)
 
 
+# One colour per front-end, same as vad_sweep.py's curves (matplotlib cycle in its plotting order).
+FRONTEND_COLORS = {"bypass": "C0", "rnnoise": "C1", "wiener-0.25": "C2", "wiener-0.5": "C3", "wiener-0.75": "C5", "wiener-1.0": "C4"}
+
+
 def plots(a: argparse.Namespace, summary: dict, snrs: list[str]) -> None:
     import matplotlib
     matplotlib.use("Agg")
@@ -294,7 +299,7 @@ def plots(a: argparse.Namespace, summary: dict, snrs: list[str]) -> None:
         y = [100 * p[1]["wer"] for p in pts]
         lo = [100 * p[1]["ci"][0] for p in pts]
         hi = [100 * p[1]["ci"][1] for p in pts]
-        ax.plot(x, y, marker="o", label=f"{snr} dB")
+        ax.plot(x, y, marker="o", label=f"{snr} {a.snr_unit}")
         ax.fill_between(x, lo, hi, alpha=0.15)
     ax.set_xlabel("Wiener strength s (0 = bypass)")
     ax.set_ylabel("WER % (normalised, corpus)")
@@ -311,9 +316,9 @@ def plots(a: argparse.Namespace, summary: dict, snrs: list[str]) -> None:
         for c, v in summary.get(snr, {}).items():
             if v["false_onsets_per_min"] is None:
                 continue
-            ax.scatter(v["false_onsets_per_min"], 100 * v["wer"])
+            ax.scatter(v["false_onsets_per_min"], 100 * v["wer"], color=FRONTEND_COLORS.get(c))
             ax.annotate(c, (v["false_onsets_per_min"], 100 * v["wer"]), fontsize=7, xytext=(3, 3), textcoords="offset points")
-        ax.set_title(f"{snr} dB SNR")
+        ax.set_title(f"{snr} {a.snr_unit} SNR")
         ax.set_xlabel("false VAD onsets / min (noise only)")
         ax.set_ylabel("WER %")
         ax.grid(alpha=0.3)
