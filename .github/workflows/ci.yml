@@ -43,3 +43,7 @@ jobs:
         run: |
           python -m pip install --quiet numpy soundfile scipy
           python eval/smoke_cli.py build/CabinVoiceBenchCLI_artefacts/Release/CabinVoiceBenchCLI
+
+      - name: "TEMP: backtrace of TestLatency on failure"
+        if: failure()
+        run: lldb --batch -o run -k "thread backtrace all" -k quit -- build/TestLatency
