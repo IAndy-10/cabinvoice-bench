@@ -99,6 +99,10 @@ juce_add_plugin(CabinVoiceBench
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
 
+    # Standalone: without NSMicrophoneUsageDescription macOS feeds the app silence.
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "CabinVoice Bench processes microphone input in real time."
+
     COPY_PLUGIN_AFTER_BUILD TRUE
 
     VST3_CATEGORIES Fx Tools
