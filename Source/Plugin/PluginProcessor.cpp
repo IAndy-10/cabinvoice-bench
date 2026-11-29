@@ -15,6 +15,7 @@ CabinVoiceBenchAudioProcessor::CabinVoiceBenchAudioProcessor()
     inputGainParam  = apvts.getRawParameterValue(PluginParamIDs::inputGain.getParamID());
     outputGainParam = apvts.getRawParameterValue(PluginParamIDs::outputGain.getParamID());
     strengthParam   = apvts.getRawParameterValue(PluginParamIDs::strength.getParamID());
+    startTimerHz(20);   // applies latency changes on the message thread
 }
 
 /// Message thread. First existing candidate wins:
@@ -42,6 +43,7 @@ juce::File CabinVoiceBenchAudioProcessor::findVadModel()
 
 CabinVoiceBenchAudioProcessor::~CabinVoiceBenchAudioProcessor()
 {
+    stopTimer();
     _vad.stop();
 }
 
@@ -131,7 +133,7 @@ void CabinVoiceBenchAudioProcessor::processBlock(juce::AudioBuffer<float>& buffe
         _wiener.reset();
         _rnnoise.reset();
 
-        // Defer latency update to message thread via AsyncUpdater
+        // Latency is applied on the message thread by timerCallback()
         int newLatency = 0;
         switch (mode)
         {
@@ -145,8 +147,7 @@ void CabinVoiceBenchAudioProcessor::processBlock(juce::AudioBuffer<float>& buffe
                 newLatency = static_cast<int>(_rnnoise.getLatencySamples());
                 break;
         }
-        _pendingLatency.store(newLatency, std::memory_order_relaxed);
-        triggerAsyncUpdate();
+        _pendingLatency.store(newLatency, std::memory_order_release);
         _prevMode = mode;
     }
 
@@ -226,10 +227,10 @@ void CabinVoiceBenchAudioProcessor::setStateInformation(const void* data, int si
         apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
 }
 
-void CabinVoiceBenchAudioProcessor::handleAsyncUpdate()
+void CabinVoiceBenchAudioProcessor::timerCallback()
 {
-    const int latency = _pendingLatency.load(std::memory_order_relaxed);
-    if (latency >= 0)
+    const int latency = _pendingLatency.exchange(-1, std::memory_order_acquire);
+    if (latency >= 0 && latency != getLatencySamples())
         setLatencySamples(latency);
 }
 

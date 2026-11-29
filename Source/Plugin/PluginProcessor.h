@@ -9,7 +9,7 @@
 #include <atomic>
 
 class CabinVoiceBenchAudioProcessor final : public juce::AudioProcessor,
-                                      private juce::AsyncUpdater {
+                                      private juce::Timer {
 public:
     enum class SuppressorMode {
         Bypass = 0,
@@ -77,9 +77,12 @@ private:
     std::atomic<float> _rmsLevel{0.0f};
     std::atomic<float> _peakLevel{0.0f};
 
-    // Deferred latency update (setLatencySamples not RT-safe)
+    // Deferred latency update (setLatencySamples is not RT-safe). The audio
+    // thread only stores the value; a message-thread timer applies it.
+    // (AsyncUpdater was used before, but posting a message takes a lock and can
+    // allocate on the audio thread; Tests/TestRealtimeSafety.cpp caught it.)
     std::atomic<int> _pendingLatency{-1};
-    void handleAsyncUpdate() override;
+    void timerCallback() override;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CabinVoiceBenchAudioProcessor)
 };

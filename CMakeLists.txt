@@ -240,5 +240,39 @@ add_executable(TestSileroVAD
 )
 target_include_directories(TestSileroVAD PRIVATE Source/DSP)
 target_link_libraries(TestSileroVAD PRIVATE onnxruntime)
+# Runs the real processBlock() in every mode (VAD worker running) and checks the
+# audio thread makes no heap allocations or frees in steady state.
+juce_add_console_app(TestRealtimeSafety PRODUCT_NAME "TestRealtimeSafety")
+target_sources(TestRealtimeSafety PRIVATE
+    Tests/TestRealtimeSafety.cpp
+    Source/Plugin/PluginProcessor.cpp
+    Source/Plugin/PluginEditor.cpp
+    Source/DSP/RNNoise/RNNoiseWrapper.cpp
+    Source/DSP/VAD/SileroModel.cpp
+    Source/DSP/VAD/SileroVAD.cpp
+)
+target_include_directories(TestRealtimeSafety PRIVATE Source/Plugin Source/DSP Source/Parameters)
+target_compile_definitions(TestRealtimeSafety PRIVATE
+    JucePlugin_Name="CabinVoice Bench"
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_REPORT_APP_USAGE=0
+    CABINVOICE_BENCH_DEV_MODEL_PATH="${CMAKE_CURRENT_SOURCE_DIR}/models/silero_vad.onnx"
+)
+if(APPLE)
+    target_compile_options(TestRealtimeSafety PRIVATE -Wno-deprecated-declarations)
+endif()
+target_link_libraries(TestRealtimeSafety PRIVATE
+    onnxruntime
+    rnnoise_lib
+    juce::juce_audio_utils
+    juce::juce_audio_processors
+    juce::juce_dsp
+    juce::juce_gui_basics
+    juce::juce_recommended_config_flags
+)
+add_test(NAME RealtimeSafety COMMAND TestRealtimeSafety)
+
 add_test(NAME SileroVADModel
     COMMAND TestSileroVAD "${CMAKE_CURRENT_SOURCE_DIR}/models/silero_vad.onnx")

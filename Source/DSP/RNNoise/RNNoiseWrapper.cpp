@@ -18,6 +18,15 @@ void RNNoiseWrapper::prepare(double sampleRate)
     if (sampleRate == kRequiredSampleRate)
         _state = rnnoise_create(nullptr);   // may return null on allocation failure
 
+    // RNNoise allocates its shared FFT tables lazily, on the first frame
+    // (check_init -> rnn_fft_alloc_twiddles). Run one silent frame here so
+    // that allocation happens on the message thread, not the audio thread.
+    if (_state != nullptr)
+    {
+        float in[kRNNoiseFrameSize] = {}, out[kRNNoiseFrameSize];
+        rnnoise_process_frame(_state, out, in);
+    }
+
     _active = (_state != nullptr);
     _fifo.prepare(kRNNoiseFrameSize);
 }
