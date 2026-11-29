@@ -188,6 +188,7 @@ PUBLIC
 juce_add_console_app(CabinVoiceBenchCLI
     PRODUCT_NAME "cabinvoice-bench-cli"
     COMPANY_NAME "Italo Rojas"
+    BUNDLE_ID "com.italorojas.CabinVoiceBenchCLI"
 )
 
 target_sources(CabinVoiceBenchCLI PRIVATE

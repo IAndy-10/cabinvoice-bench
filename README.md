@@ -67,6 +67,9 @@ cd cabinvoice-bench
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(sysctl -n hw.ncpu)
 ctest --test-dir build --output-on-failure
+
+# CLI smoke test (needs numpy, soundfile, scipy): checks length, zero lag and VAD segments in every mode
+python3 eval/smoke_cli.py build/CabinVoiceBenchCLI_artefacts/Release/CabinVoiceBenchCLI
 ```
 
 **Requirements:** CMake 3.22+, a C++17 compiler, ONNX Runtime (tested with 1.32.0 from Homebrew). JUCE 8.0.4 and RNNoise v0.1.1 are fetched automatically.
