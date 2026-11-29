@@ -163,7 +163,8 @@ def cmd_run(a: argparse.Namespace) -> None:
         # noise-only reel: false VAD onsets/min
         reel_src = a.bench / "reel" / f"snr{snr}.wav"
         dur = man["reel"][snr]["duration_s"]
-        reel = {}
+        reel_json = a.results / f"reel_snr{snr}.json"
+        reel = json.loads(reel_json.read_text()) if reel_json.exists() else {}   # merge: keep configs not in this run
         for config in configs:
             ev = run_cli(cli, config, reel_src, work / "reel" / snr / f"{config}.wav")
             reel[config] = {"onsets": ev["output"]["num_onsets"], "minutes": dur / 60,
