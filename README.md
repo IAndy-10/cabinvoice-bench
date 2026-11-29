@@ -49,10 +49,15 @@ Input (48 kHz; stereo is folded to mono, output copied to all channels)
 The VAD is a side-chain: audio never passes through it, and inference never runs on the audio thread.
 
 **Real-time constraints:**
-- No heap allocations, locks or I/O in `processBlock` (templated callbacks, pre-allocated buffers)
+- No heap allocations or locks in `processBlock`, including the block that switches mode (templated callbacks, pre-allocated buffers). Checked by `Tests/TestRealtimeSafety.cpp`, see below
 - Lock-free SPSC ring and atomics between the audio and VAD threads
 - ONNX inference on a worker thread; exceptions are caught there and disable the VAD instead of terminating the host
-- `ScopedNoDenormals`; latency changes reported from the message thread (`AsyncUpdater`)
+- `ScopedNoDenormals`; latency changes are stored in an atomic by the audio thread and applied by a message-thread timer
+- RNNoise's lazily allocated FFT tables are built in `prepare()` (one silent frame), not on the first audio frame
+
+**Real-time safety test.** `TestRealtimeSafety` runs the plugin's real `processBlock()` at 48 kHz with irregular host blocks (17 to 1024 samples) and the Silero worker running. It spends 10 s in each mode while strength and input gain change, and counts every operator new/delete, every malloc/free (macOS `malloc_logger`) and every `pthread_mutex_lock` made on the audio thread. Each counter is checked with a canary before the run. Result: **0 heap operations and 0 locks** in Bypass, Wiener and RNNoise, mode-switch blocks included.
+
+The test found two violations in earlier code, both on the mode-switch block: posting the latency change with `AsyncUpdater` took a lock and allocated (1 + 1), and RNNoise allocated its FFT tables on its first frame (3 allocations). It fails on that code and passes on the current code. Limits: it does not see `std::mutex` (implemented in libc++.dylib, so the hook cannot see it), but `Source/` does not use `std::mutex` or any other lock type (`grep -rnE "mutex|lock_guard|CriticalSection|condition_variable" Source` finds nothing); it does not measure timing (deadline misses) and does not cover the editor/GUI thread.
 
 ## Build
 
@@ -71,7 +76,7 @@ ONNX Runtime is found locally rather than downloaded: the `microsoft/onnxruntime
 **Targets:**
 - `CabinVoiceBench`: Standalone, VST3, AU
 - `CabinVoiceBenchCLI`: offline WAV processor used by the eval harness
-- `TestSTFT`, `TestLatency`, `TestSileroVAD`: run by `ctest`
+- `TestSTFT`, `TestLatency`, `TestSileroVAD`, `TestRealtimeSafety`: run by `ctest`
 
 ### VAD model
 
@@ -147,7 +152,7 @@ Full tables: `results/bench2/table.md`, `vad_sweep.md`, `split_path.md` (generat
 | STFT/OLA engine | Done; reconstruction and latency tests pass |
 | Wiener + strength, RNNoise (48 kHz guard, measured latency) | Done; latency test passes |
 | Silero VAD v5 (worker thread, anti-aliased downsampler) | Done; model test passes |
-| JUCE plugin (Standalone, VST3, AU) | Builds; manual launch check and pluginval pending |
+| JUCE plugin (Standalone, VST3, AU) | Builds; real-time safety test passes (0 allocations, 0 locks on the audio thread); manual launch check and pluginval pending |
 | `CabinVoiceBenchCLI` (latency-aligned, VAD-gated, VAD events) | Done; smoke test passes |
 | Eval harness (WER + cluster CIs, DNSMOS, P.56, VAD sweep, split path) | Done |
 | In-car noise experiment on TCAR, split path | Done (one noise, one ASR) |
@@ -171,7 +176,7 @@ cabinvoice-bench/
 │   │   ├── VAD/Downsampler.h          host rate → 16 kHz, anti-aliased, RT-safe
 │   │   └── Common/                    SPSCRingBuffer, FIFOAdapter
 │   └── CLI/BlockProcessor.cpp         offline processor
-├── Tests/             TestSTFTPerfectReconstruction, TestLatency, TestSileroVAD
+├── Tests/             TestSTFTPerfectReconstruction, TestLatency, TestSileroVAD, TestRealtimeSafety
 ├── anc/               Experiment B, desk ANC feasibility: guided recording, simulator, analysis, tests; see anc/README.md
 ├── eval/              benchmark harness (prepare.py, bench.py, metrics.py, vad_sweep.py, split_path.py, check_dnsmos.py), CLI smoke test, download script; see eval/README.md
 └── models/            silero_vad.onnx
