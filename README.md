@@ -67,6 +67,9 @@ cd cabinvoice-bench
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(sysctl -n hw.ncpu)
 ctest --test-dir build --output-on-failure
+
+# CLI smoke test (needs numpy, soundfile, scipy): checks length, zero lag and VAD segments in every mode
+python3 eval/smoke_cli.py build/CabinVoiceBenchCLI_artefacts/Release/CabinVoiceBenchCLI
 ```
 
 **Requirements:** CMake 3.22+, a C++17 compiler, ONNX Runtime (tested with 1.32.0 from Homebrew). JUCE 8.0.4 and RNNoise v0.1.1 are fetched automatically.
@@ -158,7 +161,7 @@ Full tables: `results/bench2/table.md`, `vad_sweep.md`, `split_path.md` (generat
 | STFT/OLA engine | Done; reconstruction and latency tests pass |
 | Wiener + strength, RNNoise (48 kHz guard, measured latency) | Done; latency test passes |
 | Silero VAD v5 (worker thread, anti-aliased downsampler) | Done; model test passes |
-| JUCE plugin (Standalone, VST3, AU) | Builds; real-time safety test passes (0 allocations, 0 locks on the audio thread); pluginval 1.0.4 passes on the Release VST3 and AU at strictness 5 and 10 (in-process, macOS; the AU run includes auval, and Steinberg's VST3 validator was not run); manual launch check pending |
+| JUCE plugin (Standalone, VST3, AU) | Builds; real-time safety test passes (0 allocations, 0 locks on the audio thread); pluginval 1.0.4 passes on the Release VST3 and AU at strictness 5 and 10 (in-process, macOS; the AU run includes auval, and Steinberg's VST3 validator was not run); Standalone run live with a mic on macOS (2026-11-28): audio passes in all three modes, mode switches don't crash, the VAD meter tracks speech, RNNoise shows inactive at 44.1 kHz |
 | `CabinVoiceBenchCLI` (latency-aligned, VAD-gated, VAD events) | Done; smoke test passes |
 | Eval harness (WER + cluster CIs, DNSMOS, P.56, VAD sweep, split path) | Done |
 | In-car noise experiment on TCAR, split path | Done (one noise, one ASR) |
